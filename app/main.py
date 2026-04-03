@@ -1,7 +1,7 @@
 from fastapi import FastAPI
-from app.api.health import router as health_router
-from app.api.router import api_router
 
+from app.api.router import api_router
+from app.core.config import settings
 
 app = FastAPI(
     title="CRM Migrator API",
@@ -10,7 +10,8 @@ app = FastAPI(
     redoc_url="/redoc"
 )
 
-app.include_router(health_router)
+print("CONFIG:", settings.APP_NAME, settings.DEBUG)
+
 app.include_router(api_router)
 
 
