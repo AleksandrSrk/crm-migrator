@@ -1,5 +1,5 @@
 import logging
-from typing import Any, Optional
+from typing import Any, Optional, Dict
 
 import httpx
 from tenacity import retry, stop_after_attempt, wait_exponential
@@ -19,6 +19,10 @@ class BaseHTTPClient:
         self.client = httpx.AsyncClient(
             base_url=self.base_url,
             timeout=self.timeout,
+            limits=httpx.Limits(
+                max_connections=10,
+                max_keepalive_connections=5,
+            ),
         )
 
     async def close(self):
@@ -33,16 +37,22 @@ class BaseHTTPClient:
         self,
         method: str,
         url: str,
-        params: Optional[dict] = None,
-        json: Optional[dict] = None,
-        headers: Optional[dict] = None,
+        params: Optional[Dict[str, Any]] = None,
+        data: Optional[Dict[str, Any]] = None,
+        headers: Optional[Dict[str, Any]] = None,
     ) -> Any:
+        """
+        ВАЖНО:
+        - Bitrix API требует form-data (data=), а не json=
+        - params используем только для query
+        """
+
         try:
             response = await self.client.request(
                 method=method,
                 url=url,
                 params=params,
-                json=json,
+                data=data,  # 🔥 КЛЮЧЕВОЕ ИЗМЕНЕНИЕ
                 headers=headers,
             )
 

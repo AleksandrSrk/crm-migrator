@@ -1,7 +1,11 @@
+import logging
+logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
+
 from fastapi import FastAPI
 
 from app.api.router import api_router
 from app.core.config import settings
+from app.core.db import init_db
 
 app = FastAPI(
     title="CRM Migrator API",
@@ -13,6 +17,12 @@ app = FastAPI(
 print("CONFIG:", settings.APP_NAME, settings.DEBUG)
 
 app.include_router(api_router)
+
+
+@app.on_event("startup")
+async def on_startup():
+    print("🚀 INIT DB...")
+    await init_db()
 
 
 @app.get("/")
