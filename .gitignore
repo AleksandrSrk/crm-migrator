@@ -36,3 +36,8 @@ htmlcov/
 build/
 dist/
 *.egg-info/
+
+
+# backups
+*.dump
+backup.dump
