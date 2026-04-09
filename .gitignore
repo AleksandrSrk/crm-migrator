@@ -41,3 +41,5 @@ dist/
 # backups
 *.dump
 backup.dump
+dump_crm_migrator.sql 
+dump_crm_migrator.sql 

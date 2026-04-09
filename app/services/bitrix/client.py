@@ -56,7 +56,7 @@ class BitrixClient:
                 logger.error(f"request error {method}: {e}")
                 await asyncio.sleep(2)
 
-        return {"result": []}
+        raise RuntimeError(f"Bitrix API failed after retries: {method}")
 
     async def iter_tasks(self):
         start = 0
@@ -95,20 +95,8 @@ class BitrixClient:
 
         return {"result": []}
     
-    # async def get_task(self, task_id: int):
-    #     return await self._call(
-    #         "tasks.task.get",
-    #         params={
-    #             "taskId": task_id,
-    #             "select[]": ["*", "UF_*"]
-    #         }
-    #     )
+
     async def get_task(self, task_id: int):
-        print("DEBUG PARAMS:", {
-            "taskId": task_id,
-            "select[]": ["*", "UF_*"]
-        })
-        
         return await self._call(
             "tasks.task.get",
             params={
@@ -212,10 +200,9 @@ class BitrixClient:
     async def iter_companies(self):
         start = 0
         seen_starts = set()
+        total = 0
 
         while True:
-            print(f"➡️ REQUEST companies start={start}")
-
             params = {
                 "start": start,
                 "select[]": ["*"]
@@ -226,21 +213,21 @@ class BitrixClient:
             items = data.get("result", [])
             next_start = data.get("next")
 
-            print(f"⬅️ RESPONSE count={len(items)} next={next_start}")
-
             if not items:
-                print("⛔ NO ITEMS → STOP")
                 break
 
             for item in items:
+                total += 1
+                if total % 100 == 0:
+                    print(f"🏢 Загружено компаний: {total}")
+
                 yield item
 
             if not next_start:
-                print("⛔ NO NEXT → STOP")
                 break
 
             if next_start in seen_starts:
-                print(f"🚫 LOOP DETECTED: {next_start}")
+                print("🚫 LOOP DETECTED → остановка")
                 break
 
             seen_starts.add(next_start)
@@ -251,6 +238,18 @@ class BitrixClient:
         return await self._call(
             "crm.company.get",
             params={"id": company_id}
+        )
+    
+    async def get_timeline_comments(self, entity_type: str, entity_id: int):
+        """
+        Получение комментариев CRM timeline (company / contact)
+        """
+        return await self._call(
+            "crm.timeline.comment.list",
+            params={
+                "filter[ENTITY_TYPE]": entity_type,
+                "filter[ENTITY_ID]": entity_id
+            }
         )
 
 
@@ -281,9 +280,4 @@ class BitrixClient:
         return await self._call(
             "crm.company.contact.items.get",
             params={"id": company_id}
-        )
-    async def get_task(self, task_id: int):
-        return await self._call(
-            "tasks.task.get",
-            params={"taskId": task_id}
         )
