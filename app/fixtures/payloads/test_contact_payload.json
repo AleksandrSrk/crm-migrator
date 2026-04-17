@@ -1,0 +1,20 @@
+{
+  "name": "Екатерина Коновьёва",
+  "custom_fields_values": [
+    {
+      "field_id": 1594493,
+      "values": [
+        {
+          "value": "23856"
+        }
+      ]
+    }
+  ],
+  "_embedded": {
+    "companies": [
+      {
+        "id": 96270587
+      }
+    ]
+  }
+}

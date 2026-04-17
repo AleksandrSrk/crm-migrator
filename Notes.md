@@ -6,6 +6,13 @@ python scripts/load_chat_messages.py
 # Дерево проекта
 tree /F /A | findstr /V "__pycache__ venv .venv" > PROJECT_STRUCTURE.txt
 
+tree /F /A | findstr /V /C:"__pycache__" /C:"venv" /C:".venv" > PROJECT_STRUCTURE_CLEAN.txt
+
+tree /A /F | findstr /V "__pycache__" | findstr /V ".pyc" | findstr /V "venv" | findstr /V ".venv" > PROJECT_STRUCTURE_CLEAN.txt
+# 
+
+tree app /F /A | findstr /V "__pycache__ .pyc" > APP_STRUCTURE.txt
+
 ▶️ Как запускать в бобре:
 Ctrl + Enter → выполняет ТЕКУЩИЙ запрос (где курсор)
 Alt + X → выполняет ВЕСЬ файл
