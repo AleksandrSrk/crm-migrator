@@ -43,3 +43,7 @@ dist/
 backup.dump
 dump_crm_migrator.sql 
 dump_crm_migrator.sql 
+
+# local exports / generated structure
+APP_STRUCTURE.txt
+ЭКСПОРТ СТАРОГО АМО/
