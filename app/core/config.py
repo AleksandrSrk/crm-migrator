@@ -15,6 +15,8 @@ class Settings(BaseSettings):
     AMOCRM_CLIENT_SECRET: str | None = None
     AMOCRM_REFRESH_TOKEN: str | None = None
     AMOCRM_REDIRECT_URI: str | None = None
+    # Our webhook receiver secret (optional). If set, amo webhook destination should include ?secret=...
+    AMOCRM_WEBHOOK_SECRET: str | None = None
 
     # Private integration (widget) metadata (optional; for future validation/webhooks)
     AMOCRM_WIDGET_INTEGRATION_ID: str | None = None

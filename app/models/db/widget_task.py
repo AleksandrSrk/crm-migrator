@@ -20,6 +20,7 @@ class WidgetTask(Base):
     responsible_id = Column(BigInteger, nullable=True)
     complete_till = Column(BigInteger, nullable=True)  # unix timestamp in amo
 
+    is_completed = Column(Boolean, nullable=False, default=False)
     is_deleted = Column(Boolean, nullable=False, default=False)
 
     raw = Column(JSONB, nullable=False, default=dict)

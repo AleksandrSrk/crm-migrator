@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from typing import Annotated, Any, Optional
 
 import httpx
@@ -72,6 +73,7 @@ class TaskOut(BaseModel):
     status: Optional[int] = None
     responsible_id: Optional[int] = None
     complete_till: Optional[int] = None
+    is_completed: Optional[bool] = None
     is_deleted: bool
 
 
@@ -93,19 +95,75 @@ async def _get_or_create_widget_task(db: AsyncSession, amo_task_id: int) -> Widg
     return task
 
 
+# Token override allows refresh during runtime without restarting the app.
+_AMO_ACCESS_TOKEN_OVERRIDE: str | None = None
+_AMO_REFRESH_TOKEN_OVERRIDE: str | None = None
+
+
 def _amo_token() -> str:
-    token = settings.AMOCRM_ACCESS_TOKEN or settings.AMOCRM_TOKEN
+    token = _AMO_ACCESS_TOKEN_OVERRIDE or settings.AMOCRM_ACCESS_TOKEN or settings.AMOCRM_TOKEN
     if not token:
         raise HTTPException(status_code=500, detail="AMO token is not configured")
     return token
 
 
-async def _amo_request(method: str, path: str, *, json: Any | None = None) -> dict:
+async def _amo_refresh_token() -> bool:
+    """
+    Refresh amoCRM access token (best-effort). Keeps tokens in-memory for this process.
+    """
+    global _AMO_ACCESS_TOKEN_OVERRIDE, _AMO_REFRESH_TOKEN_OVERRIDE
+    base = settings.AMOCRM_BASE_URL.rstrip("/")
+    client_id = settings.AMOCRM_CLIENT_ID
+    client_secret = settings.AMOCRM_CLIENT_SECRET
+    refresh = _AMO_REFRESH_TOKEN_OVERRIDE or settings.AMOCRM_REFRESH_TOKEN
+    redirect_uri = settings.AMOCRM_REDIRECT_URI or ""
+
+    if not (base and client_id and client_secret and refresh):
+        return False
+
+    url = f"{base}/oauth2/access_token"
+    payload = {
+        "client_id": client_id,
+        "client_secret": client_secret,
+        "grant_type": "refresh_token",
+        "refresh_token": refresh,
+        "redirect_uri": redirect_uri,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            r = await client.post(url, json=payload, headers={"Content-Type": "application/json"})
+    except Exception:
+        return False
+    if r.status_code >= 400:
+        return False
+    try:
+        data = r.json()
+    except Exception:
+        return False
+    access = data.get("access_token")
+    refresh2 = data.get("refresh_token")
+    if not access or not refresh2:
+        return False
+    _AMO_ACCESS_TOKEN_OVERRIDE = str(access)
+    _AMO_REFRESH_TOKEN_OVERRIDE = str(refresh2)
+    # keep process env aligned (useful for debugging)
+    os.environ["AMOCRM_ACCESS_TOKEN"] = _AMO_ACCESS_TOKEN_OVERRIDE
+    os.environ["AMOCRM_REFRESH_TOKEN"] = _AMO_REFRESH_TOKEN_OVERRIDE
+    return True
+
+
+async def _amo_request(
+    method: str, path: str, *, json: Any | None = None, timeout_s: float = 15.0
+) -> dict:
     base = settings.AMOCRM_BASE_URL.rstrip("/")
     headers = {"Authorization": f"Bearer {_amo_token()}", "Content-Type": "application/json"}
     url = f"{base}{path}"
-    async with httpx.AsyncClient(timeout=30.0) as client:
+    async with httpx.AsyncClient(timeout=timeout_s) as client:
         r = await client.request(method, url, headers=headers, json=json)
+        if r.status_code == 401:
+            if await _amo_refresh_token():
+                headers = {"Authorization": f"Bearer {_amo_token()}", "Content-Type": "application/json"}
+                r = await client.request(method, url, headers=headers, json=json)
         if r.status_code == 204:
             return {}
         if r.status_code >= 400:
@@ -120,6 +178,10 @@ async def _amo_request_with_client(
     headers = {"Authorization": f"Bearer {_amo_token()}", "Content-Type": "application/json"}
     url = f"{base}{path}"
     r = await client.request(method, url, headers=headers, json=json)
+    if r.status_code == 401:
+        if await _amo_refresh_token():
+            headers = {"Authorization": f"Bearer {_amo_token()}", "Content-Type": "application/json"}
+            r = await client.request(method, url, headers=headers, json=json)
     if r.status_code == 204:
         return {}
     if r.status_code >= 400:
@@ -142,7 +204,8 @@ def _split_text_to_title_desc(text: str) -> tuple[str | None, str | None]:
 
 
 async def _refresh_task_from_amo(db: AsyncSession, task: WidgetTask) -> WidgetTask:
-    data = await _amo_request("GET", f"/api/v4/tasks/{task.amo_task_id}")
+    # Keep UI responsive: tasks fetch should not hang for long.
+    data = await _amo_request("GET", f"/api/v4/tasks/{task.amo_task_id}", timeout_s=10.0)
     title, desc = _split_text_to_title_desc(data.get("text") or "")
     task.raw = data or {}
     task.title = title
@@ -151,7 +214,7 @@ async def _refresh_task_from_amo(db: AsyncSession, task: WidgetTask) -> WidgetTa
     task.responsible_id = data.get("responsible_user_id")
     task.entity_id = data.get("entity_id")
     task.entity_type = data.get("entity_type")
-    task.is_deleted = bool(data.get("is_completed") is True) and task.is_deleted  # don't auto-delete on complete
+    task.is_completed = bool(data.get("is_completed") is True)
     return task
 
 
@@ -185,7 +248,8 @@ async def _fetch_entity_name(entity_type: str | None, entity_id: int | None) -> 
     if et not in {"contacts", "companies", "leads", "customers"}:
         return None
     try:
-        payload = await _amo_request("GET", f"/api/v4/{et}/{entity_id}")
+        # Non-critical enrichment: keep this very fast.
+        payload = await _amo_request("GET", f"/api/v4/{et}/{entity_id}", timeout_s=4.0)
         if isinstance(payload, dict):
             return _entity_name_from_payload(et, payload)
     except Exception:
@@ -223,8 +287,18 @@ async def get_task(
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     task = await _get_or_create_widget_task(db, amo_task_id)
-    task = await _refresh_task_from_amo(db, task)
-    entity_name = await _fetch_entity_name(task.entity_type, task.entity_id)
+    # Important: never block UI indefinitely on amo slowness.
+    # If amo fails, return cached DB task (comments UI still works).
+    try:
+        task = await _refresh_task_from_amo(db, task)
+    except Exception:
+        pass
+
+    entity_name: str | None = None
+    try:
+        entity_name = await _fetch_entity_name(task.entity_type, task.entity_id)
+    except Exception:
+        entity_name = None
     await db.commit()
     return TaskOut(
         amo_task_id=task.amo_task_id,
@@ -236,6 +310,7 @@ async def get_task(
         status=task.status,
         responsible_id=task.responsible_id,
         complete_till=task.complete_till,
+        is_completed=task.is_completed,
         is_deleted=task.is_deleted,
     )
 
@@ -257,7 +332,7 @@ async def update_task(
     if payload.responsible_id is not None:
         amo_payload["responsible_user_id"] = payload.responsible_id
 
-    await _amo_request("PATCH", f"/api/v4/tasks/{amo_task_id}", json=amo_payload)
+    await _amo_request("PATCH", f"/api/v4/tasks/{amo_task_id}", json=amo_payload, timeout_s=15.0)
     task = await _refresh_task_from_amo(db, task)
     await db.commit()
     return {"ok": True}
@@ -271,7 +346,7 @@ async def delete_task(
     task = await _get_or_create_widget_task(db, amo_task_id)
 
     # Delete in amo, keep in DB as soft-deleted.
-    await _amo_request("DELETE", f"/api/v4/tasks/{amo_task_id}")
+    await _amo_request("DELETE", f"/api/v4/tasks/{amo_task_id}", timeout_s=15.0)
 
     await db.execute(
         update(WidgetTask).where(WidgetTask.id == task.id).values(is_deleted=True)
