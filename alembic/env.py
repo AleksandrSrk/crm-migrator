@@ -14,16 +14,36 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-# add your model's MetaData object here
-# for 'autogenerate' support
-# from myapp import mymodel
-# target_metadata = mymodel.Base.metadata
-target_metadata = None
+# --- app metadata for autogenerate ---
+from app.models.db.base import Base  # noqa: E402
+# ensure models are imported so they register with Base.metadata
+from app.models.db.raw_company import RawCompany  # noqa: F401,E402
+from app.models.db.raw_contact import RawContact  # noqa: F401,E402
+from app.models.db.raw_task import RawTask  # noqa: F401,E402
+from app.models.db.raw_task_comment import RawTaskComment  # noqa: F401,E402
+from app.models.db.raw_timeline_comment import RawTimelineComment  # noqa: F401,E402
+from app.models.db.widget_task import WidgetTask  # noqa: F401,E402
+from app.models.db.widget_comment import WidgetComment  # noqa: F401,E402
+
+target_metadata = Base.metadata
 
 # other values from the config, defined by the needs of env.py,
 # can be acquired:
 # my_important_option = config.get_main_option("my_important_option")
 # ... etc.
+
+
+def _include_object(object_, name, type_, reflected, compare_to):
+    """
+    This repo keeps many legacy tables that are not fully modeled as SQLAlchemy
+    metadata. To avoid accidental drops/changes via autogenerate, we only allow
+    autogenerate to consider widget tables.
+    """
+    if type_ == "table":
+        return name in {"widget_tasks", "widget_comments"}
+    if type_ == "index":
+        return name.startswith("ix_widget_")
+    return True
 
 
 def run_migrations_offline() -> None:
@@ -42,6 +62,7 @@ def run_migrations_offline() -> None:
     context.configure(
         url=url,
         target_metadata=target_metadata,
+        include_object=_include_object,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
     )
@@ -65,7 +86,9 @@ def run_migrations_online() -> None:
 
     with connectable.connect() as connection:
         context.configure(
-            connection=connection, target_metadata=target_metadata
+            connection=connection,
+            target_metadata=target_metadata,
+            include_object=_include_object,
         )
 
         with context.begin_transaction():

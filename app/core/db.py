@@ -10,12 +10,10 @@ DATABASE_URL = (
     f"{settings.DB_PORT}/{settings.DB_NAME}"
 )
 
-print("🚀 DB CONNECT:", DATABASE_URL)
-
 # 🔧 engine
 engine = create_async_engine(
     DATABASE_URL,
-    echo=True,
+    echo=settings.DEBUG,
 )
 
 # 📦 сессии

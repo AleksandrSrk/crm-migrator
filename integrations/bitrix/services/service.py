@@ -1,6 +1,6 @@
 from typing import AsyncIterator, Dict, Any
 
-from app.services.bitrix.client import BitrixClient
+from integrations.bitrix.client.client import BitrixClient
 
 
 class BitrixService:

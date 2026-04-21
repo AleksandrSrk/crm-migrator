@@ -1,0 +1,387 @@
+from __future__ import annotations
+
+import asyncio
+from typing import Annotated, Any, Optional
+
+import httpx
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
+from pydantic import BaseModel
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.core.db import AsyncSessionLocal
+from app.models.db.widget_comment import WidgetComment
+from app.models.db.widget_task import WidgetTask
+from app.utils.text import normalize_text
+
+
+router = APIRouter(prefix="/widget", tags=["widget"])
+
+
+@router.get("/health")
+async def widget_health() -> dict:
+    # Some clients (including integration checkers) may probe this URL without auth.
+    return {"status": "ok"}
+
+
+@router.head("/health")
+async def widget_health_head() -> Response:
+    return Response(status_code=200)
+
+
+async def get_db() -> AsyncSession:
+    async with AsyncSessionLocal() as session:
+        yield session
+
+
+def require_api_key(x_api_key: Annotated[Optional[str], Header()] = None) -> None:
+    if not settings.WIDGET_API_KEY:
+        return
+    if x_api_key != settings.WIDGET_API_KEY:
+        raise HTTPException(status_code=401, detail="Invalid API key")
+
+
+class CommentOut(BaseModel):
+    id: int
+    task_id: int
+    author_id: Optional[int] = None
+    author_name: Optional[str] = None
+    text: str
+    is_deleted: bool
+    created_at: str
+    updated_at: str
+
+
+class CommentCreate(BaseModel):
+    text: str
+    author_id: Optional[int] = None
+
+
+class CommentUpdate(BaseModel):
+    text: str
+
+
+class TaskOut(BaseModel):
+    amo_task_id: int
+    entity_type: Optional[str] = None
+    entity_id: Optional[int] = None
+    entity_name: Optional[str] = None
+    title: Optional[str] = None
+    description: Optional[str] = None
+    status: Optional[int] = None
+    responsible_id: Optional[int] = None
+    complete_till: Optional[int] = None
+    is_deleted: bool
+
+
+class TaskUpdate(BaseModel):
+    # amo tasks primary field is "text" (we keep title+description inside it)
+    text: str
+    complete_till: Optional[int] = None
+    responsible_id: Optional[int] = None
+
+
+async def _get_or_create_widget_task(db: AsyncSession, amo_task_id: int) -> WidgetTask:
+    res = await db.execute(select(WidgetTask).where(WidgetTask.amo_task_id == amo_task_id))
+    task = res.scalar_one_or_none()
+    if task:
+        return task
+    task = WidgetTask(amo_task_id=amo_task_id, raw={})
+    db.add(task)
+    await db.flush()  # get id
+    return task
+
+
+def _amo_token() -> str:
+    token = settings.AMOCRM_ACCESS_TOKEN or settings.AMOCRM_TOKEN
+    if not token:
+        raise HTTPException(status_code=500, detail="AMO token is not configured")
+    return token
+
+
+async def _amo_request(method: str, path: str, *, json: Any | None = None) -> dict:
+    base = settings.AMOCRM_BASE_URL.rstrip("/")
+    headers = {"Authorization": f"Bearer {_amo_token()}", "Content-Type": "application/json"}
+    url = f"{base}{path}"
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        r = await client.request(method, url, headers=headers, json=json)
+        if r.status_code == 204:
+            return {}
+        if r.status_code >= 400:
+            raise HTTPException(status_code=502, detail={"amo_status": r.status_code, "amo_body": r.text})
+        return r.json()
+
+
+async def _amo_request_with_client(
+    client: httpx.AsyncClient, method: str, path: str, *, json: Any | None = None
+) -> dict:
+    base = settings.AMOCRM_BASE_URL.rstrip("/")
+    headers = {"Authorization": f"Bearer {_amo_token()}", "Content-Type": "application/json"}
+    url = f"{base}{path}"
+    r = await client.request(method, url, headers=headers, json=json)
+    if r.status_code == 204:
+        return {}
+    if r.status_code >= 400:
+        raise HTTPException(status_code=502, detail={"amo_status": r.status_code, "amo_body": r.text})
+    return r.json()
+
+
+def _split_text_to_title_desc(text: str) -> tuple[str | None, str | None]:
+    """
+    amo task has a single 'text'. For UI we keep a pseudo-title (first line) and
+    description (rest). This is intentionally simple and stable.
+    """
+    s = normalize_text(text)
+    if not s:
+        return None, None
+    if "\n" not in s:
+        return s, None
+    first, rest = s.split("\n", 1)
+    return first.strip() or None, rest.strip() or None
+
+
+async def _refresh_task_from_amo(db: AsyncSession, task: WidgetTask) -> WidgetTask:
+    data = await _amo_request("GET", f"/api/v4/tasks/{task.amo_task_id}")
+    title, desc = _split_text_to_title_desc(data.get("text") or "")
+    task.raw = data or {}
+    task.title = title
+    task.description = desc
+    task.complete_till = data.get("complete_till")
+    task.responsible_id = data.get("responsible_user_id")
+    task.entity_id = data.get("entity_id")
+    task.entity_type = data.get("entity_type")
+    task.is_deleted = bool(data.get("is_completed") is True) and task.is_deleted  # don't auto-delete on complete
+    return task
+
+
+def _entity_name_from_payload(entity_type: str, payload: dict) -> str | None:
+    # amo entities usually have "name"
+    name = payload.get("name")
+    if isinstance(name, str) and name.strip():
+        return name.strip()
+    # contacts may have first/last name
+    fn = payload.get("first_name")
+    ln = payload.get("last_name")
+    if isinstance(fn, str) or isinstance(ln, str):
+        s = " ".join([x.strip() for x in [str(fn or "").strip(), str(ln or "").strip()] if x.strip()])
+        return s or None
+    return None
+
+
+async def _fetch_entity_name(entity_type: str | None, entity_id: int | None) -> str | None:
+    if not entity_type or not entity_id:
+        return None
+    et = str(entity_type).strip().lower()
+    # normalize singular to plural paths
+    if et == "contact":
+        et = "contacts"
+    elif et == "company":
+        et = "companies"
+    elif et == "lead":
+        et = "leads"
+    elif et == "customer":
+        et = "customers"
+    if et not in {"contacts", "companies", "leads", "customers"}:
+        return None
+    try:
+        payload = await _amo_request("GET", f"/api/v4/{et}/{entity_id}")
+        if isinstance(payload, dict):
+            return _entity_name_from_payload(et, payload)
+    except Exception:
+        # Non-critical enrichment
+        return None
+    return None
+
+
+def _user_name_from_payload(payload: dict) -> str | None:
+    name = payload.get("name")
+    if isinstance(name, str) and name.strip():
+        return name.strip()
+    # fallback for some payloads
+    fn = payload.get("first_name")
+    ln = payload.get("last_name")
+    if isinstance(fn, str) or isinstance(ln, str):
+        s = " ".join([x.strip() for x in [str(fn or "").strip(), str(ln or "").strip()] if x.strip()])
+        return s or None
+    return None
+
+
+async def _fetch_user_name_with_client(client: httpx.AsyncClient, user_id: int) -> str | None:
+    try:
+        payload = await _amo_request_with_client(client, "GET", f"/api/v4/users/{user_id}")
+        if isinstance(payload, dict):
+            return _user_name_from_payload(payload)
+    except Exception:
+        return None
+    return None
+
+
+@router.get("/tasks/{amo_task_id}", dependencies=[Depends(require_api_key)])
+async def get_task(
+    amo_task_id: int,
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    task = await _get_or_create_widget_task(db, amo_task_id)
+    task = await _refresh_task_from_amo(db, task)
+    entity_name = await _fetch_entity_name(task.entity_type, task.entity_id)
+    await db.commit()
+    return TaskOut(
+        amo_task_id=task.amo_task_id,
+        entity_type=task.entity_type,
+        entity_id=task.entity_id,
+        entity_name=entity_name,
+        title=task.title,
+        description=task.description,
+        status=task.status,
+        responsible_id=task.responsible_id,
+        complete_till=task.complete_till,
+        is_deleted=task.is_deleted,
+    )
+
+
+@router.patch("/tasks/{amo_task_id}", dependencies=[Depends(require_api_key)])
+async def update_task(
+    amo_task_id: int,
+    payload: TaskUpdate,
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    task = await _get_or_create_widget_task(db, amo_task_id)
+    text = normalize_text(payload.text)
+    if not text:
+        raise HTTPException(status_code=422, detail="Empty text")
+
+    amo_payload: dict[str, Any] = {"text": text}
+    if payload.complete_till is not None:
+        amo_payload["complete_till"] = payload.complete_till
+    if payload.responsible_id is not None:
+        amo_payload["responsible_user_id"] = payload.responsible_id
+
+    await _amo_request("PATCH", f"/api/v4/tasks/{amo_task_id}", json=amo_payload)
+    task = await _refresh_task_from_amo(db, task)
+    await db.commit()
+    return {"ok": True}
+
+
+@router.delete("/tasks/{amo_task_id}", dependencies=[Depends(require_api_key)])
+async def delete_task(
+    amo_task_id: int,
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    task = await _get_or_create_widget_task(db, amo_task_id)
+
+    # Delete in amo, keep in DB as soft-deleted.
+    await _amo_request("DELETE", f"/api/v4/tasks/{amo_task_id}")
+
+    await db.execute(
+        update(WidgetTask).where(WidgetTask.id == task.id).values(is_deleted=True)
+    )
+    await db.commit()
+    return {"ok": True}
+
+
+@router.get("/tasks/{amo_task_id}/comments", dependencies=[Depends(require_api_key)])
+async def list_comments(
+    amo_task_id: int,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    limit: int = Query(20, ge=1, le=100),
+    before_id: Optional[int] = Query(None, description="Return comments with id < before_id"),
+    include_deleted: bool = Query(False),
+):
+    task = await _get_or_create_widget_task(db, amo_task_id)
+
+    stmt = select(WidgetComment).where(WidgetComment.task_id == task.id)
+    if not include_deleted:
+        stmt = stmt.where(WidgetComment.is_deleted.is_(False))
+    if before_id is not None:
+        stmt = stmt.where(WidgetComment.id < before_id)
+    stmt = stmt.order_by(WidgetComment.id.desc()).limit(limit)
+
+    res = await db.execute(stmt)
+    items = list(res.scalars().all())
+    # return oldest->newest for chat-like view
+    items.reverse()
+
+    # Enrich author names from amoCRM (best-effort).
+    author_ids = sorted({int(c.author_id) for c in items if c.author_id is not None})
+    names: dict[int, str] = {}
+    if author_ids:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            results = await asyncio.gather(
+                *[_fetch_user_name_with_client(client, uid) for uid in author_ids],
+                return_exceptions=True,
+            )
+        for uid, r in zip(author_ids, results):
+            if isinstance(r, str) and r.strip():
+                names[uid] = r.strip()
+
+    return [
+        CommentOut(
+            id=c.id,
+            task_id=c.task_id,
+            author_id=c.author_id,
+            author_name=names.get(int(c.author_id)) if c.author_id is not None else None,
+            text=c.text,
+            is_deleted=c.is_deleted,
+            created_at=c.created_at.isoformat(),
+            updated_at=c.updated_at.isoformat(),
+        )
+        for c in items
+    ]
+
+
+@router.post("/tasks/{amo_task_id}/comments", dependencies=[Depends(require_api_key)])
+async def create_comment(
+    amo_task_id: int,
+    payload: CommentCreate,
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    task = await _get_or_create_widget_task(db, amo_task_id)
+    text = normalize_text(payload.text)
+    if not text:
+        raise HTTPException(status_code=422, detail="Empty text")
+
+    c = WidgetComment(task_id=task.id, author_id=payload.author_id, text=text)
+    db.add(c)
+    await db.commit()
+    await db.refresh(c)
+    return {"id": c.id}
+
+
+@router.patch("/comments/{comment_id}", dependencies=[Depends(require_api_key)])
+async def update_comment(
+    comment_id: int,
+    payload: CommentUpdate,
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    text = normalize_text(payload.text)
+    if not text:
+        raise HTTPException(status_code=422, detail="Empty text")
+
+    res = await db.execute(select(WidgetComment).where(WidgetComment.id == comment_id))
+    c = res.scalar_one_or_none()
+    if not c or c.is_deleted:
+        raise HTTPException(status_code=404, detail="Comment not found")
+
+    c.text = text
+    await db.commit()
+    return {"ok": True}
+
+
+@router.delete("/comments/{comment_id}", dependencies=[Depends(require_api_key)])
+async def delete_comment(
+    comment_id: int,
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    res = await db.execute(select(WidgetComment).where(WidgetComment.id == comment_id))
+    c = res.scalar_one_or_none()
+    if not c:
+        raise HTTPException(status_code=404, detail="Comment not found")
+
+    if not c.is_deleted:
+        await db.execute(
+            update(WidgetComment).where(WidgetComment.id == comment_id).values(is_deleted=True)
+        )
+        await db.commit()
+    return {"ok": True}
+

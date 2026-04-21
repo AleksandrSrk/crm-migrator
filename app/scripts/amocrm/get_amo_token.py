@@ -1,0 +1,21 @@
+import requests
+import json
+
+url = "https://infoalfa1ru.amocrm.ru/oauth2/access_token"
+
+payload = {
+    "client_id": "ff786432-a934-412a-bbd3-d903ef26c458",
+    "client_secret": "oAr1YOskFADsKuOPCf1Vz40dInEVTyxADeBQLyVzlW6Ssk3BCaIqhnlbIqM6mlCe",
+    "grant_type": "authorization_code",
+    "code": "def50200fb96f23f735192a6b026ec2b4124cb40fd21dc08c80f01eb4236a67265f5270a801ea6d0aecbcb2889842fea09e4532409eb78581e4b636444ae2454719704dddcf0b46590b6780006f3befaddecc084fa1415446403f6e5f2085dd373162518c78e38477a9c58a69538b704ae94977f3f0bb03e885cf1b80e9d9a963eaac1f025fc7b13f6bb86235dd1f63ef6c79ad8eb08db1b0c2d62afb4ae94cf50f5225225ee5ac12d5a16380acec1e9bd677d97da9e88dd1ea8bc88a2f5cccc363f67ba60261e8f5420a8033638ede8dfcb34dd9dd804bd0afb92eda9bdf9e3c1c77ac43cd7e7b860f77eaca7d03e4c5125f88c29dbf68e279758cbd00a7657d8eb17af6ebb9b25462ce7cac0fcef8d00713b8ecf0131576685736c00908b7f4e3baf4aef3010b9de8c728cc35272a4ddcc4a87196e6d4f570af755d6950e88a7edf8fcc50a1d8d29d06e496a9d5349d363669f58ffa8e87431e57b362a833d3e850c4b3f5b947d8a09d18249e0700f6778f893edd6dd7612c411ae8be6f19b07cbbb218f2b6d337fef294fb330e6a9c859c01d1d6065e45571fa906db00a9d18938f1ae9ae87d4e807cc9d9cde7df6d15c9647b7fc8408f2f385f711bcc945315d40411095a598faa668e6e20357b5c73ef513eb138c401c24412ee123b30feea32c04",
+    "redirect_uri": "https://example.com"
+}
+
+headers = {
+    "Content-Type": "application/json"
+}
+
+response = requests.post(url, headers=headers, json=payload)
+
+print(response.status_code)
+print(response.text)

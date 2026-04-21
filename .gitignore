@@ -37,13 +37,36 @@ build/
 dist/
 *.egg-info/
 
+# === Widget build artifacts ===
+widgets/**/dist/
+widgets/**/images/
+*.zip
+
+# === Local dumps/backups ===
+backups/
+*.sql
+*.dump
+*.backup
+*.bak
+*.gz
+*.tar
+*.tgz
+*.7z
+*.pdf
+
+# === Local scratch folders ===
+temp/
+123/
+
+# === Alembic ===
+# keep alembic config in repo, but ignore local/generated migrations by default
+alembic/versions/
 
 # backups
-*.dump
 backup.dump
-dump_crm_migrator.sql 
 dump_crm_migrator.sql 
 
 # local exports / generated structure
 APP_STRUCTURE.txt
 ЭКСПОРТ СТАРОГО АМО/
+Notes.md

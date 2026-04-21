@@ -31,7 +31,7 @@ logger = logging.getLogger()
 # =========================
 
 from sqlalchemy import text
-from app.services.bitrix.client import BitrixClient
+from integrations.bitrix.client.client import BitrixClient
 from app.core.db import AsyncSessionLocal
 
 # =========================

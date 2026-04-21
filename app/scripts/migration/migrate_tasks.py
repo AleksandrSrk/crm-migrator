@@ -31,18 +31,7 @@ cur = conn.cursor()
 # HELPERS
 # =========================
 
-def clean_text(text: str) -> str:
-    if not text:
-        return ""
-
-    return (
-        text
-        .replace("\xa0", " ")
-        .replace("\r", " ")
-        .replace("\t", " ")
-        .encode("utf-8", "ignore")
-        .decode("utf-8")
-    )[:5000]
+from app.utils.text import normalize_text
 
 
 def parse_timestamp(dt):
@@ -133,8 +122,8 @@ for bitrix_id, data in rows:
 
         amo_entity_id = res[0]
 
-        title = clean_text(data.get("title") or f"Task {bitrix_id}")
-        description = clean_text(data.get("description") or "")
+        title = normalize_text(data.get("title") or f"Task {bitrix_id}")
+        description = normalize_text(data.get("description") or "")
 
         created_at = parse_timestamp(data.get("createdDate"))
         deadline = parse_timestamp(data.get("deadline")) if data.get("deadline") else created_at
