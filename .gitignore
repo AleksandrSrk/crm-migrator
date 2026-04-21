@@ -42,6 +42,9 @@ widgets/**/dist/
 widgets/**/images/
 *.zip
 
+# === Widget sources (keep local, don't commit) ===
+widgets/
+
 # === Local dumps/backups ===
 backups/
 *.sql
