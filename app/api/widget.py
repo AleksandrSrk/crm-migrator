@@ -82,6 +82,7 @@ class TaskUpdate(BaseModel):
     text: str
     complete_till: Optional[int] = None
     responsible_id: Optional[int] = None
+    is_completed: Optional[bool] = None
 
 
 async def _get_or_create_widget_task(db: AsyncSession, amo_task_id: int) -> WidgetTask:
@@ -331,6 +332,8 @@ async def update_task(
         amo_payload["complete_till"] = payload.complete_till
     if payload.responsible_id is not None:
         amo_payload["responsible_user_id"] = payload.responsible_id
+    if payload.is_completed is not None:
+        amo_payload["is_completed"] = bool(payload.is_completed)
 
     await _amo_request("PATCH", f"/api/v4/tasks/{amo_task_id}", json=amo_payload, timeout_s=15.0)
     task = await _refresh_task_from_amo(db, task)
