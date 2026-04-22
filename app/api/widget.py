@@ -108,6 +108,21 @@ def _amo_token() -> str:
     return token
 
 
+def _amo_headers() -> dict[str, str]:
+    """
+    Base headers for amo API. Optionally impersonate another amo user (admin token required).
+    https://www.amocrm.ru/developers/content/oauth/scopes
+    """
+    h: dict[str, str] = {
+        "Authorization": f"Bearer {_amo_token()}",
+        "Content-Type": "application/json",
+    }
+    uid = settings.AMOCRM_API_CONTEXT_USER_ID
+    if uid is not None:
+        h["X-Context-User-ID"] = str(int(uid))
+    return h
+
+
 async def _amo_refresh_token() -> bool:
     """
     Refresh amoCRM access token (best-effort). Keeps tokens in-memory for this process.
@@ -157,13 +172,13 @@ async def _amo_request(
     method: str, path: str, *, json: Any | None = None, timeout_s: float = 15.0
 ) -> dict:
     base = settings.AMOCRM_BASE_URL.rstrip("/")
-    headers = {"Authorization": f"Bearer {_amo_token()}", "Content-Type": "application/json"}
+    headers = _amo_headers()
     url = f"{base}{path}"
     async with httpx.AsyncClient(timeout=timeout_s) as client:
         r = await client.request(method, url, headers=headers, json=json)
         if r.status_code == 401:
             if await _amo_refresh_token():
-                headers = {"Authorization": f"Bearer {_amo_token()}", "Content-Type": "application/json"}
+                headers = _amo_headers()
                 r = await client.request(method, url, headers=headers, json=json)
         if r.status_code == 204:
             return {}
@@ -176,18 +191,51 @@ async def _amo_request_with_client(
     client: httpx.AsyncClient, method: str, path: str, *, json: Any | None = None
 ) -> dict:
     base = settings.AMOCRM_BASE_URL.rstrip("/")
-    headers = {"Authorization": f"Bearer {_amo_token()}", "Content-Type": "application/json"}
+    headers = _amo_headers()
     url = f"{base}{path}"
     r = await client.request(method, url, headers=headers, json=json)
     if r.status_code == 401:
         if await _amo_refresh_token():
-            headers = {"Authorization": f"Bearer {_amo_token()}", "Content-Type": "application/json"}
+            headers = _amo_headers()
             r = await client.request(method, url, headers=headers, json=json)
     if r.status_code == 204:
         return {}
     if r.status_code >= 400:
         raise HTTPException(status_code=502, detail={"amo_status": r.status_code, "amo_body": r.text})
     return r.json()
+
+
+async def _amo_delete_task(amo_task_id: int, *, timeout_s: float = 20.0) -> None:
+    """
+    DELETE /api/v4/tasks/{id} — отдельная ветка: amo часто отвечает 403 Invalid scope
+    (ограниченный OAuth у пользователя / старый scope у интеграции).
+    """
+    base = settings.AMOCRM_BASE_URL.rstrip("/")
+    url = f"{base}/api/v4/tasks/{amo_task_id}"
+    headers = _amo_headers()
+    async with httpx.AsyncClient(timeout=timeout_s) as client:
+        r = await client.request("DELETE", url, headers=headers)
+        if r.status_code == 401:
+            if await _amo_refresh_token():
+                headers = _amo_headers()
+                r = await client.request("DELETE", url, headers=headers)
+    if r.status_code in (200, 204):
+        return
+    if r.status_code == 403:
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "amoCRM отклонил удаление задачи (403). Чаще всего это не «логика виджета», а доступ интеграции: "
+                "недостаточный scope / выдали интеграцию не администратором / старые ограниченные разрешения. "
+                "Проверьте: в amo отключите интеграцию и выдайте доступ заново администратором; либо в .env задайте "
+                "AMOCRM_API_CONTEXT_USER_ID — numeric id пользователя-админа (заголовок X-Context-User-ID, см. документацию amo по OAuth). "
+                f"Тело ответа amo: {r.text[:800]}"
+            ),
+        )
+    raise HTTPException(
+        status_code=502,
+        detail={"amo_status": r.status_code, "amo_body": r.text},
+    )
 
 
 def _split_text_to_title_desc(text: str) -> tuple[str | None, str | None]:
@@ -349,7 +397,7 @@ async def delete_task(
     task = await _get_or_create_widget_task(db, amo_task_id)
 
     # Delete in amo, keep in DB as soft-deleted.
-    await _amo_request("DELETE", f"/api/v4/tasks/{amo_task_id}", timeout_s=15.0)
+    await _amo_delete_task(amo_task_id)
 
     await db.execute(
         update(WidgetTask).where(WidgetTask.id == task.id).values(is_deleted=True)

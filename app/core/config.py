@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     AMOCRM_REDIRECT_URI: str | None = None
     # Our webhook receiver secret (optional). If set, amo webhook destination should include ?secret=...
     AMOCRM_WEBHOOK_SECRET: str | None = None
+    # Optional: amo user id for X-Context-User-ID (see amo OAuth "scopes" docs). Use an admin
+    # user id if API calls should run with that user's rights (e.g. task delete).
+    AMOCRM_API_CONTEXT_USER_ID: int | None = None
 
     # Private integration (widget) metadata (optional; for future validation/webhooks)
     AMOCRM_WIDGET_INTEGRATION_ID: str | None = None
