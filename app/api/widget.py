@@ -104,7 +104,9 @@ _AMO_REFRESH_TOKEN_OVERRIDE: str | None = None
 
 
 def _amo_token() -> str:
-    token = _AMO_ACCESS_TOKEN_OVERRIDE or settings.AMOCRM_ACCESS_TOKEN or settings.AMOCRM_TOKEN
+    # Prefer long-lived token (AMOCRM_TOKEN) when present: it often has fewer scope quirks
+    # than OAuth JWT access_token for some accounts/operations (e.g. DELETE task).
+    token = _AMO_ACCESS_TOKEN_OVERRIDE or settings.AMOCRM_TOKEN or settings.AMOCRM_ACCESS_TOKEN
     if not token:
         raise HTTPException(status_code=500, detail="AMO token is not configured")
     return token
