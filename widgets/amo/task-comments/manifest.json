@@ -1,0 +1,36 @@
+{
+  "widget": {
+    "name": "widget.name",
+    "description": "widget.description",
+    "short_description": "widget.short_description",
+    "version": "0.4.2",
+    "interface_version": 2,
+    "init_once": false,
+    "locale": ["ru", "en"],
+    "installation": true,
+    "support": {
+      "email": "support@example.com"
+    }
+  },
+  "locations": [
+    "everywhere",
+    "tlist-1",
+    "todo-1",
+    "ccard-1",
+    "comcard-1",
+    "settings"
+  ],
+  "settings": {
+    "api_base_url": {
+      "name": "settings.api_base_url",
+      "type": "text",
+      "required": true
+    },
+    "api_key": {
+      "name": "settings.api_key",
+      "type": "pass",
+      "required": true
+    }
+  }
+}
+

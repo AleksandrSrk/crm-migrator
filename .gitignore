@@ -42,8 +42,8 @@ widgets/**/dist/
 widgets/**/images/
 *.zip
 
-# === Widget sources (keep local, don't commit) ===
-widgets/
+# === Widget sources ===
+# Track widget sources in git (needed for reproducible builds/deploys).
 
 # === Local dumps/backups ===
 backups/
