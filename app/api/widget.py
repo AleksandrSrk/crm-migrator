@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import base64
+import json
 from typing import Annotated, Any, Optional
 
 import httpx
@@ -108,6 +110,32 @@ def _amo_token() -> str:
     return token
 
 
+def _amo_api_base() -> str:
+    """
+    API base URL for /api/v4/* calls.
+
+    amo access_token is a JWT that may include api_domain, e.g. https://api-b.amocrm.ru.
+    Some accounts/regions require using that API domain for certain methods.
+    Fallback to AMOCRM_BASE_URL (account subdomain).
+    """
+    base = settings.AMOCRM_BASE_URL.rstrip("/")
+    token = _amo_token()
+    try:
+        parts = token.split(".")
+        if len(parts) < 2:
+            return base
+        payload_b64 = parts[1]
+        payload_b64 += "=" * (-len(payload_b64) % 4)  # pad base64url
+        payload_raw = base64.urlsafe_b64decode(payload_b64.encode("ascii"))
+        payload = json.loads(payload_raw.decode("utf-8", errors="replace"))
+        api_domain = str(payload.get("api_domain") or "").strip()
+        if api_domain.startswith("http"):
+            return api_domain.rstrip("/")
+    except Exception:
+        return base
+    return base
+
+
 def _amo_headers() -> dict[str, str]:
     """
     Base headers for amo API. Optionally impersonate another amo user (admin token required).
@@ -171,7 +199,7 @@ async def _amo_refresh_token() -> bool:
 async def _amo_request(
     method: str, path: str, *, json: Any | None = None, timeout_s: float = 15.0
 ) -> dict:
-    base = settings.AMOCRM_BASE_URL.rstrip("/")
+    base = _amo_api_base()
     headers = _amo_headers()
     url = f"{base}{path}"
     async with httpx.AsyncClient(timeout=timeout_s) as client:
@@ -190,7 +218,7 @@ async def _amo_request(
 async def _amo_request_with_client(
     client: httpx.AsyncClient, method: str, path: str, *, json: Any | None = None
 ) -> dict:
-    base = settings.AMOCRM_BASE_URL.rstrip("/")
+    base = _amo_api_base()
     headers = _amo_headers()
     url = f"{base}{path}"
     r = await client.request(method, url, headers=headers, json=json)
@@ -210,7 +238,7 @@ async def _amo_delete_task(amo_task_id: int, *, timeout_s: float = 20.0) -> None
     DELETE /api/v4/tasks/{id} — отдельная ветка: amo часто отвечает 403 Invalid scope
     (ограниченный OAuth у пользователя / старый scope у интеграции).
     """
-    base = settings.AMOCRM_BASE_URL.rstrip("/")
+    base = _amo_api_base()
     url = f"{base}/api/v4/tasks/{amo_task_id}"
     headers = _amo_headers()
     async with httpx.AsyncClient(timeout=timeout_s) as client:
