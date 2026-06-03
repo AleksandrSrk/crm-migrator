@@ -1,0 +1,17 @@
+{
+  "widget": {
+    "name": "Task comments",
+    "description": "Task comments stored in your DB.",
+    "short_description": "Task comments"
+  },
+  "widget.name": "Task comments",
+  "widget.description": "Task comments stored in your DB.",
+  "widget.short_description": "Task comments",
+  "settings": {
+    "api_base_url": "API Base URL",
+    "api_key": "API Key"
+  },
+  "settings.api_base_url": "API Base URL",
+  "settings.api_key": "API Key"
+}
+

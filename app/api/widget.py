@@ -92,10 +92,15 @@ async def _get_or_create_widget_task(db: AsyncSession, amo_task_id: int) -> Widg
     task = res.scalar_one_or_none()
     if task:
         return task
-    task = WidgetTask(amo_task_id=amo_task_id, raw={})
-    db.add(task)
-    await db.flush()  # get id
-    return task
+    try:
+        task = WidgetTask(amo_task_id=amo_task_id, raw={})
+        db.add(task)
+        await db.flush()
+        return task
+    except Exception:
+        await db.rollback()
+        res = await db.execute(select(WidgetTask).where(WidgetTask.amo_task_id == amo_task_id))
+        return res.scalar_one()
 
 
 # Token override allows refresh during runtime without restarting the app.
@@ -176,7 +181,7 @@ async def _amo_refresh_token() -> bool:
         "redirect_uri": redirect_uri,
     }
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(timeout=15.0, trust_env=False) as client:
             r = await client.post(url, json=payload, headers={"Content-Type": "application/json"})
     except Exception:
         return False
@@ -204,7 +209,7 @@ async def _amo_request(
     base = _amo_api_base()
     headers = _amo_headers()
     url = f"{base}{path}"
-    async with httpx.AsyncClient(timeout=timeout_s) as client:
+    async with httpx.AsyncClient(timeout=timeout_s, trust_env=False) as client:
         r = await client.request(method, url, headers=headers, json=json)
         if r.status_code == 401:
             if await _amo_refresh_token():
@@ -243,7 +248,7 @@ async def _amo_delete_task(amo_task_id: int, *, timeout_s: float = 20.0) -> None
     base = _amo_api_base()
     url = f"{base}/api/v4/tasks/{amo_task_id}"
     headers = _amo_headers()
-    async with httpx.AsyncClient(timeout=timeout_s) as client:
+    async with httpx.AsyncClient(timeout=timeout_s, trust_env=False) as client:
         r = await client.request("DELETE", url, headers=headers)
         if r.status_code == 401:
             if await _amo_refresh_token():
@@ -462,7 +467,7 @@ async def list_comments(
     author_ids = sorted({int(c.author_id) for c in items if c.author_id is not None})
     names: dict[int, str] = {}
     if author_ids:
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with httpx.AsyncClient(timeout=30.0, trust_env=False) as client:
             results = await asyncio.gather(
                 *[_fetch_user_name_with_client(client, uid) for uid in author_ids],
                 return_exceptions=True,
